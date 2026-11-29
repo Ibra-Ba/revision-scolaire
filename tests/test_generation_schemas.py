@@ -1,4 +1,3 @@
-
 import pytest
 from pydantic import ValidationError
 
@@ -70,7 +69,6 @@ def test_unsupported_schema_version_is_rejected() -> None:
         RevisionSheetContent.model_validate(data)
 
 
-
 def valid_multiple_choice() -> dict:
     return {
         "position": 1,
@@ -79,10 +77,10 @@ def valid_multiple_choice() -> dict:
         "points": 1,
         "choices": ["1/4", "2/4", "3/4"],
         "expected_answer": "3/4",
-        "accepted_answers": ["3/4"],
+        "accepted_answers": [],
         "correction": "La bonne réponse est 3/4.",
         "explanation": "Le numérateur indique le nombre de parts considérées.",
-        "reasoning_type": "identification",
+        "reasoning_type": "memorization",
         "source_evidence": [
             {
                 "subsection_position": 1,
@@ -90,6 +88,14 @@ def valid_multiple_choice() -> dict:
             }
         ],
     }
+
+
+def test_multiple_choice_rejects_accepted_answers():
+    data = valid_multiple_choice()
+    data["accepted_answers"] = ["2/4"]
+
+    with pytest.raises(ValidationError):
+        ExerciseContent.model_validate(data)
 
 
 def test_valid_multiple_choice_is_accepted() -> None:
@@ -114,7 +120,6 @@ def test_multiple_choice_rejects_duplicate_choices() -> None:
 
     with pytest.raises(ValidationError):
         ExerciseContent.model_validate(data)
-
 
 
 def valid_true_false() -> dict:
@@ -154,7 +159,6 @@ def test_true_false_rejects_choices() -> None:
         ExerciseContent.model_validate(data)
 
 
-
 def valid_short_answer() -> dict:
     data = valid_true_false()
     data.update(
@@ -162,9 +166,7 @@ def valid_short_answer() -> dict:
             "exercise_type": "short_answer",
             "statement": "Quel est le rôle du dénominateur ?",
             "expected_answer": "Il indique le nombre total de parts égales.",
-            "accepted_answers": [
-                "Il indique le nombre de parts égales."
-            ],
+            "accepted_answers": ["Il indique le nombre de parts égales."],
         }
     )
     return data
@@ -187,13 +189,10 @@ def test_short_answer_does_not_allow_choices() -> None:
 
 def test_short_answer_does_not_allow_evaluation_criteria() -> None:
     data = valid_short_answer()
-    data["evaluation_criteria"] = [
-        {"criterion": "Identifier le dénominateur", "points": 1}
-    ]
+    data["evaluation_criteria"] = [{"criterion": "Identifier le dénominateur", "points": 1}]
 
     with pytest.raises(ValidationError):
         ExerciseContent.model_validate(data)
-
 
 
 def valid_written_response() -> dict:
@@ -202,9 +201,7 @@ def valid_written_response() -> dict:
         {
             "exercise_type": "written_response",
             "statement": "Explique pourquoi 2/4 et 1/2 représentent la même quantité.",
-            "expected_answer": (
-                "Ces deux fractions représentent la même quantité."
-            ),
+            "expected_answer": ("Ces deux fractions représentent la même quantité."),
             "accepted_answers": [],
             "points": 3,
             "evaluation_criteria": [
@@ -226,9 +223,7 @@ def test_valid_written_response_is_accepted() -> None:
     result = ExerciseContent.model_validate(valid_written_response())
 
     assert result.exercise_type == "written_response"
-    assert sum(
-        criterion.points for criterion in result.evaluation_criteria
-    ) == result.points
+    assert sum(criterion.points for criterion in result.evaluation_criteria) == result.points
 
 
 def test_written_response_requires_evaluation_criteria() -> None:
@@ -255,7 +250,6 @@ def test_written_response_rejects_zero_criterion_points() -> None:
         ExerciseContent.model_validate(data)
 
 
-
 def test_exercise_rejects_zero_points() -> None:
     data = valid_short_answer()
     data["points"] = 0
@@ -280,7 +274,6 @@ def test_exercise_requires_source_evidence() -> None:
         ExerciseContent.model_validate(data)
 
 
-
 def valid_exercise_set() -> dict:
     return {
         "schema_version": "1.0",
@@ -288,21 +281,14 @@ def valid_exercise_set() -> dict:
         "grade_level": "CM2",
         "subject": "Mathématiques",
         "instructions": "Réponds à toutes les questions.",
-        "exercises": [
-            valid_short_answer(),
-            {
-                **valid_true_false(),
-                "position": 2,
-            },
-        ],
+        "exercises": [{**valid_short_answer(), "position": position} for position in range(1, 11)],
     }
 
 
 def test_valid_exercise_set_is_accepted() -> None:
     result = ExerciseSetContent.model_validate(valid_exercise_set())
-
     assert result.title == "Les fractions"
-    assert len(result.exercises) == 2
+    assert len(result.exercises) == 10
 
 
 def test_exercise_set_rejects_empty_exercises() -> None:
@@ -335,4 +321,75 @@ def test_exercise_set_accepts_exercises_in_different_order() -> None:
 
     result = ExerciseSetContent.model_validate(data)
 
-    assert [exercise.position for exercise in result.exercises] == [2, 1]
+    assert [exercise.position for exercise in result.exercises] == list(range(10, 0, -1))
+
+
+def test_exercise_set_requires_exactly_ten_exercises() -> None:
+    data = valid_exercise_set()
+    data["exercises"] = [
+        {**valid_short_answer(), "position": position} for position in range(1, 11)
+    ]
+
+    result = ExerciseSetContent.model_validate(data)
+
+    assert len(result.exercises) == 10
+
+
+def test_exercise_set_rejects_fewer_than_ten_exercises() -> None:
+    data = valid_exercise_set()
+    data["exercises"] = [
+        {**valid_short_answer(), "position": position} for position in range(1, 10)
+    ]
+
+    with pytest.raises(ValidationError):
+        ExerciseSetContent.model_validate(data)
+
+
+def test_exercise_set_rejects_more_than_ten_exercises() -> None:
+    data = valid_exercise_set()
+    data["exercises"] = [
+        {**valid_short_answer(), "position": position} for position in range(1, 12)
+    ]
+
+    with pytest.raises(ValidationError):
+        ExerciseSetContent.model_validate(data)
+
+
+def test_exercise_rejects_unknown_reasoning_type() -> None:
+    data = valid_short_answer()
+    data["reasoning_type"] = "identification"
+
+    with pytest.raises(ValidationError):
+        ExerciseContent.model_validate(data)
+
+
+def test_multiple_choice_rejects_empty_choice() -> None:
+    data = valid_multiple_choice()
+    data["choices"] = ["1/4", "   ", "3/4"]
+
+    with pytest.raises(ValidationError):
+        ExerciseContent.model_validate(data)
+
+
+def test_short_answer_rejects_empty_accepted_answer() -> None:
+    data = valid_short_answer()
+    data["accepted_answers"] = ["   "]
+
+    with pytest.raises(ValidationError):
+        ExerciseContent.model_validate(data)
+
+
+def test_revision_section_rejects_empty_key_point() -> None:
+    data = valid_revision_sheet()
+    data["sections"][0]["key_points"] = ["   "]
+
+    with pytest.raises(ValidationError):
+        RevisionSheetContent.model_validate(data)
+
+
+def test_revision_sheet_rejects_empty_important_to_remember() -> None:
+    data = valid_revision_sheet()
+    data["important_to_remember"] = ["   "]
+
+    with pytest.raises(ValidationError):
+        RevisionSheetContent.model_validate(data)

@@ -1,7 +1,15 @@
-
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+NonEmptyString = Annotated[str, Field(min_length=1)]
+ReasoningType = Literal[
+    "memorization",
+    "comprehension",
+    "application",
+    "reasoning",
+    "interpretation",
+]
 
 
 class GenerationSchema(BaseModel):
@@ -14,7 +22,7 @@ class GenerationSchema(BaseModel):
 class RevisionSection(GenerationSchema):
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1)
-    key_points: list[str] = Field(default_factory=list)
+    key_points: list[NonEmptyString] = Field(default_factory=list)
 
 
 class VocabularyItem(GenerationSchema):
@@ -25,7 +33,6 @@ class VocabularyItem(GenerationSchema):
 class ExampleItem(GenerationSchema):
     statement: str = Field(min_length=1)
     explanation: str = Field(min_length=1)
-
 
 
 class SourceEvidence(GenerationSchema):
@@ -48,20 +55,19 @@ class ExerciseContent(GenerationSchema):
     ]
     statement: str = Field(min_length=1)
     points: int = Field(gt=0)
-
-    choices: list[str] | None = None
+    choices: list[NonEmptyString] | None = None
     expected_answer: str = Field(min_length=1)
-    accepted_answers: list[str] = Field(default_factory=list)
-
+    accepted_answers: list[NonEmptyString] = Field(default_factory=list)
     correction: str = Field(min_length=1)
     explanation: str = Field(min_length=1)
-    reasoning_type: str = Field(min_length=1, max_length=100)
-
+    reasoning_type: ReasoningType
     source_evidence: list[SourceEvidence] = Field(min_length=1)
     evaluation_criteria: list[EvaluationCriterion] | None = None
 
     @model_validator(mode="after")
     def validate_exercise_type(self) -> "ExerciseContent":
+        if self.exercise_type != "short_answer" and self.accepted_answers:
+            raise ValueError("Accepted answers are only allowed for short-answer exercises.")
         if self.exercise_type == "multiple_choice":
             if not self.choices or len(self.choices) < 2:
                 raise ValueError("A multiple-choice exercise requires at least two choices.")
@@ -75,30 +81,23 @@ class ExerciseContent(GenerationSchema):
         elif self.choices is not None:
             raise ValueError("Choices are only allowed for multiple-choice exercises.")
 
-        if (
-            self.exercise_type == "true_false"
-            and self.expected_answer.lower() not in {"true", "false"}
-        ):
+        if self.exercise_type == "true_false" and self.expected_answer.lower() not in {
+            "true",
+            "false",
+        }:
             raise ValueError("A true/false answer must be 'true' or 'false'.")
         if self.exercise_type == "written_response":
             if not self.evaluation_criteria:
                 raise ValueError("A written response requires evaluation criteria.")
 
-            total_points = sum(
-                criterion.points for criterion in self.evaluation_criteria
-            )
+            total_points = sum(criterion.points for criterion in self.evaluation_criteria)
             if total_points != self.points:
-                raise ValueError(
-                    "Evaluation criteria points must equal exercise points."
-                )
+                raise ValueError("Evaluation criteria points must equal exercise points.")
 
         elif self.evaluation_criteria is not None:
-            raise ValueError(
-                "Evaluation criteria are only allowed for written responses."
-            )
+            raise ValueError("Evaluation criteria are only allowed for written responses.")
 
         return self
-
 
 
 class RevisionSheetContent(GenerationSchema):
@@ -106,13 +105,10 @@ class RevisionSheetContent(GenerationSchema):
     title: str = Field(min_length=1, max_length=200)
     grade_level: str = Field(min_length=1, max_length=30)
     subject: str = Field(min_length=1, max_length=100)
-
     sections: list[RevisionSection] = Field(min_length=1)
-
     vocabulary: list[VocabularyItem] = Field(default_factory=list)
     examples: list[ExampleItem] = Field(default_factory=list)
-    important_to_remember: list[str] = Field(default_factory=list)
-
+    important_to_remember: list[NonEmptyString] = Field(default_factory=list)
 
 
 class ExerciseSetContent(GenerationSchema):
@@ -121,16 +117,13 @@ class ExerciseSetContent(GenerationSchema):
     grade_level: str = Field(min_length=1, max_length=30)
     subject: str = Field(min_length=1, max_length=100)
     instructions: str = Field(min_length=1)
-    exercises: list[ExerciseContent] = Field(min_length=1)
+    exercises: list[ExerciseContent] = Field(min_length=10, max_length=10)
 
     @model_validator(mode="after")
     def validate_exercise_positions(self) -> "ExerciseSetContent":
         positions = [exercise.position for exercise in self.exercises]
-        expected_positions = list(range(1, len(self.exercises) + 1))
-
+        expected_positions = list(range(1, 11))
         if sorted(positions) != expected_positions:
-            raise ValueError(
-                "Exercise positions must be unique and consecutive, starting at 1."
-            )
+            raise ValueError("Exercise positions must be unique and consecutive, starting at 1.")
 
         return self

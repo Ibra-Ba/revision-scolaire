@@ -6,10 +6,11 @@ def test_expected_tables_are_registered() -> None:
     expected = {
     "adult_users", "children", "subjects", "chapters", "subsections",
     "subsection_versions",
-    "resources", "revision_sheets", "exercise_sets", "resource_subsections",
+    "resources", "resource_versions","revision_sheets", "exercise_sets", "resource_subsections",
     "exercises", "exercise_sessions", "exercise_attempts", "resource_reviews",
     "audit_events", "generation_runs", "quality_checks", "system_metrics",
-    "monitoring_alerts", "generation_run_subsection_versions",
+    "monitoring_alerts", "generation_run_subsection_versions", "revision_sheet_versions",
+    "exercise_set_versions", "resource_version_subsection_versions",
     }
     assert expected == set(Base.metadata.tables)
 

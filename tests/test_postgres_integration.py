@@ -189,6 +189,13 @@ def test_exercise_set_persists_with_exercises(
                 accepted_answers=["1/2"],
                 correction="1/2 est plus grand que 1/4.",
                 explanation="Une moitié est plus grande qu'un quart.",
+                reasoning_type="application",
+                source_evidence=[
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Comparer deux fractions.",
+                    }
+                ],
                 points=1,
             )
         ],
@@ -236,6 +243,13 @@ def test_exercise_session_and_attempt_persist_in_postgres(
                 accepted_answers=["42"],
                 correction="6 × 7 = 42.",
                 explanation="Six groupes de sept font quarante-deux.",
+                reasoning_type="application",
+                source_evidence=[
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Calculer un produit.",
+                    }
+                ],
                 points=2,
             )
         ],
@@ -296,6 +310,14 @@ def test_attempt_number_must_be_positive(db_session: Session) -> None:
                 statement="Combien font 2 + 2 ?",
                 expected_answer="4",
                 correction="2 + 2 = 4.",
+                explanation="Deux et deux font quatre.",
+                reasoning_type="application",
+                source_evidence=[
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Additionner deux nombres.",
+                    }
+                ],
                 points=1,
             )
         ],
@@ -338,6 +360,14 @@ def test_attempt_points_awarded_must_be_nonnegative(
                 statement="Combien font 3 + 3 ?",
                 expected_answer="6",
                 correction="3 + 3 = 6.",
+                explanation="Trois et trois font six.",
+                reasoning_type="application",
+                source_evidence=[
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Additionner deux nombres.",
+                    }
+                ],
                 points=1,
             )
         ],

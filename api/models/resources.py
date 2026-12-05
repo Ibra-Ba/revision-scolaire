@@ -266,7 +266,15 @@ class ExerciseSetVersion(Base):
         Text,
         nullable=False,
     )
+    grade_level: Mapped[str] = mapped_column(
+    String(30),
+    nullable=False,
+)
 
+    subject: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
     schema_version: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
@@ -312,11 +320,6 @@ class ExerciseSet(Resource):
 class Exercise(Base):
     __tablename__ = "exercises"
     __table_args__ = (
-        UniqueConstraint(
-            "exercise_set_id",
-            "position",
-            name="uq_exercise_set_position",
-        ),
         CheckConstraint(
             "position > 0",
             name="ck_exercise_position_positive",

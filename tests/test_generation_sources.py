@@ -357,5 +357,37 @@ def test_get_validated_sources_rejects_another_child_subsection(
         )
 
 
+def test_get_validated_sources_rejects_unvalidated_latest_version(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    subsection = source_subsections[0]
 
+    add_version(
+        db_session,
+        subsection,
+        source_adult,
+        1,
+        "Ancienne version validée.",
+    )
+
+    latest_version = SubsectionVersion(
+        subsection_id=subsection.id,
+        version_number=2,
+        source_text="Nouvelle version non validée.",
+        content_hash=hashlib.sha256(
+            "Nouvelle version non validée.".encode()
+        ).hexdigest(),
+    )
+    db_session.add(latest_version)
+    db_session.flush()
+
+    with pytest.raises(ValueError, match="not validated"):
+        get_validated_sources(
+            db_session,
+            source_child.id,
+            [subsection.id],
+        )
 

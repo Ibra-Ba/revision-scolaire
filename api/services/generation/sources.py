@@ -72,6 +72,10 @@ def get_validated_sources(
             raise ValueError(
                 f"No validated version found for subsection: {subsection_id}."
             )
+        if version.validated_at is None:
+            raise ValueError(
+                f"Latest subsection version is not validated: {subsection_id}."
+            )
 
         if not version.source_text or not version.source_text.strip():
             raise ValueError(

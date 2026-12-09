@@ -1,6 +1,9 @@
 import hashlib
 from datetime import UTC, datetime
 
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from api.models.accounts import AdultUser, Child
@@ -20,6 +23,8 @@ from api.models.resources import (
 )
 from api.schemas.generation import ExerciseSetContent, RevisionSheetContent
 from api.services.generation.sources import GenerationSource
+from api.services.resources.publication import publish_resource_version
+from api.services.resources.rejection import reject_resource_version
 from api.services.resources.versions import (
     create_initial_resource,
     create_next_version,
@@ -242,6 +247,68 @@ def test_create_initial_exercise_set(
 
 
 
+def test_publish_exercise_set_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = ExerciseSetContent(
+        schema_version="1.0",
+        title="S'entraîner sur les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        instructions="Réponds aux dix questions.",
+        exercises=[
+            {
+                "position": position,
+                "exercise_type": "short_answer",
+                "statement": f"Question numéro {position} : combien font 1 + 1 ?",
+                "points": 1,
+                "expected_answer": "2",
+                "accepted_answers": ["2"],
+                "correction": "1 + 1 = 2.",
+                "explanation": "On additionne les deux unités.",
+                "reasoning_type": "memorization",
+                "source_evidence": [
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Une moitié est supérieure à un quart.",
+                    }
+                ],
+            }
+            for position in range(1, 11)
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    published_version = publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    db_session.refresh(resource)
+    db_session.refresh(version)
+
+    assert published_version.id == version.id
+    assert version.status == "published"
+    assert resource.status == "published"
+    assert resource.current_version_id == version.id
+    assert resource.version == 1
+
+
+
 def test_create_next_revision_sheet_version(
     db_session: Session,
 ) -> None:
@@ -273,7 +340,10 @@ def test_create_next_revision_sheet_version(
     first_version = resource.versions[0]
     first_version_id = first_version.id
 
-    # Simulation de la publication de la première version.
+    # Simulation du passage en revue puis de la publication.
+    first_version.status = "needs_review"
+    db_session.flush()
+
     first_version.status = "published"
     resource.current_version_id = first_version.id
     resource.status = "published"
@@ -357,6 +427,9 @@ def test_create_next_revision_sheet_version_after_rejection(db_session: Session)
     )
 
     first_version = resource.versions[0]
+    first_version.status = "needs_review"
+    db_session.flush()
+
     first_version.status = "rejected"
     db_session.flush()
 
@@ -676,3 +749,1243 @@ def test_create_next_exercise_set_version_preserves_exercises(
     assert second_version.version_number == 2
     assert second_version.status == "draft"
     assert first_version.id != second_version.id
+
+
+
+def test_publish_revision_sheet_version(db_session: Session) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    published_version = publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    db_session.refresh(resource)
+    db_session.refresh(version)
+
+    assert published_version.id == version.id
+    assert version.status == "published"
+    assert resource.current_version_id == version.id
+    assert resource.status == "published"
+    assert resource.version == 1
+
+
+def test_publish_revision_sheet_version_rejects_draft(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+
+    assert version.status == "draft"
+
+    with pytest.raises(
+        ValueError,
+        match="Only resource versions awaiting review can be published",
+    ):
+        publish_resource_version(
+            db_session,
+            resource_version_id=version.id,
+        )
+
+    db_session.refresh(resource)
+    db_session.refresh(version)
+
+    assert version.status == "draft"
+    assert resource.current_version_id is None
+    assert resource.status == "draft"
+    assert resource.version == 1
+
+
+
+def test_publish_revision_sheet_version_rejects_non_latest(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    first_version = resource.versions[0]
+    first_version.status = "needs_review"
+    db_session.flush()
+
+    second_version = create_next_version(
+        db_session,
+        resource_id=resource.id,
+        content=content,
+        sources=[source],
+        created_by_type="ai",
+    )
+
+    assert second_version.version_number == 2
+
+    with pytest.raises(
+        ValueError,
+        match="Only the latest resource version can be published",
+    ):
+        publish_resource_version(
+            db_session,
+            resource_version_id=first_version.id,
+        )
+
+    db_session.refresh(resource)
+    db_session.refresh(first_version)
+
+    assert first_version.status == "needs_review"
+    assert resource.current_version_id is None
+    assert resource.status == "draft"
+
+
+
+def test_publish_exercise_set_version_rejects_invalid_evidence(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = ExerciseSetContent(
+        schema_version="1.0",
+        title="S'entraîner sur les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        instructions="Réponds aux dix questions.",
+        exercises=[
+            {
+                "position": position,
+                "exercise_type": "short_answer",
+                "statement": f"Question numéro {position} : combien font 1 + 1 ?",
+                "points": 1,
+                "expected_answer": "2",
+                "accepted_answers": ["2"],
+                "correction": "1 + 1 = 2.",
+                "explanation": "On additionne les deux unités.",
+                "reasoning_type": "memorization",
+                "source_evidence": [
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Une moitié est supérieure à un quart.",
+                    }
+                ],
+            }
+            for position in range(1, 11)
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+
+    exercise = (
+        db_session.query(Exercise)
+        .filter_by(exercise_set_version_id=version.id)
+        .order_by(Exercise.position)
+        .first()
+    )
+
+    assert exercise is not None
+
+    exercise.source_evidence = [
+        {
+            "subsection_position": 1,
+            "evidence": "Cette preuve ne figure pas dans le cours.",
+        }
+    ]
+
+    db_session.flush()
+
+    with pytest.raises(
+        ValueError,
+        match="Evidence does not match its source text",
+    ):
+        publish_resource_version(
+            db_session,
+            resource_version_id=version.id,
+        )
+
+    db_session.refresh(resource)
+    db_session.refresh(version)
+
+    assert version.status == "needs_review"
+    assert resource.current_version_id is None
+    assert resource.status == "draft"
+
+
+
+def test_reject_revision_sheet_version(db_session: Session) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    rejected_version = reject_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    db_session.refresh(resource)
+    db_session.refresh(version)
+
+    assert rejected_version.id == version.id
+    assert version.status == "rejected"
+    assert resource.status == "rejected"
+    assert resource.current_version_id is None
+    assert resource.version == 1
+
+
+
+def test_reject_revision_sheet_version_rejects_draft(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+
+    with pytest.raises(
+        ValueError,
+        match="Only resource versions awaiting review can be rejected",
+    ):
+        reject_resource_version(
+            db_session,
+            resource_version_id=version.id,
+        )
+
+    db_session.refresh(resource)
+    db_session.refresh(version)
+
+    assert version.status == "draft"
+    assert resource.status == "draft"
+    assert resource.current_version_id is None
+
+
+
+def test_reject_new_version_preserves_previous_published_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    first_version = resource.versions[0]
+    first_version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=first_version.id,
+    )
+
+    second_version = create_next_version(
+        db_session,
+        resource_id=resource.id,
+        content=content,
+        sources=[source],
+        created_by_type="ai",
+    )
+
+    second_version.status = "needs_review"
+    db_session.flush()
+
+    reject_resource_version(
+        db_session,
+        resource_version_id=second_version.id,
+    )
+
+    db_session.refresh(resource)
+    db_session.refresh(first_version)
+    db_session.refresh(second_version)
+
+    assert first_version.status == "published"
+    assert second_version.status == "rejected"
+    assert resource.current_version_id == first_version.id
+    assert resource.status == "published"
+    assert resource.version == 2
+
+
+
+def test_database_prevents_modifying_published_resource_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE resource_versions
+                    SET status = 'rejected'
+                    WHERE id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+    status = db_session.execute(
+        text(
+            """
+            SELECT status
+            FROM resource_versions
+            WHERE id = :version_id
+            """
+        ),
+        {"version_id": version.id},
+    ).scalar_one()
+
+    assert status == "published"
+
+
+
+def test_database_prevents_modifying_published_revision_sheet(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE revision_sheet_versions
+                    SET title = 'Contenu modifié'
+                    WHERE resource_version_id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+    title = db_session.execute(
+        text(
+            """
+            SELECT title
+            FROM revision_sheet_versions
+            WHERE resource_version_id = :version_id
+            """
+        ),
+        {"version_id": version.id},
+    ).scalar_one()
+
+    assert title == content.title
+
+
+
+def test_database_prevents_deleting_published_resource_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="cannot be deleted"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    DELETE FROM resource_versions
+                    WHERE id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+    status = db_session.execute(
+        text(
+            """
+            SELECT status
+            FROM resource_versions
+            WHERE id = :version_id
+            """
+        ),
+        {"version_id": version.id},
+    ).scalar_one()
+
+    assert status == "published"
+
+
+
+def test_database_prevents_modifying_rejected_resource_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate(
+        {
+            "schema_version": "1.0",
+            "title": "Les fractions",
+            "grade_level": "6e",
+            "subject": "Mathématiques",
+            "sections": [
+                {
+                    "title": "Comparer des fractions",
+                    "content": "Une moitié est supérieure à un quart.",
+                    "key_points": [
+                        "Une moitié est supérieure à un quart."
+                    ],
+                }
+            ],
+            "vocabulary": [],
+            "examples": [],
+            "important_to_remember": [],
+        }
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    version = resource.versions[0]
+    version.status = "needs_review"
+    db_session.flush()
+
+    reject_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE resource_versions
+                    SET status = 'needs_review'
+                    WHERE id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+    status = db_session.execute(
+        text(
+            """
+            SELECT status
+            FROM resource_versions
+            WHERE id = :version_id
+            """
+        ),
+        {"version_id": version.id},
+    ).scalar_one()
+
+    assert status == "rejected"
+
+
+def test_database_prevents_modifying_rejected_revision_sheet(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate({
+        "schema_version": "1.0",
+        "title": "Les fractions",
+        "grade_level": "6e",
+        "subject": "Mathématiques",
+        "sections": [
+            {
+                "title": "Comparer des fractions",
+                "content": "Une moitié est supérieure à un quart.",
+                "key_points": [
+                    "Une moitié est supérieure à un quart."
+                ],
+            }
+        ],
+        "vocabulary": [],
+        "examples": [],
+        "important_to_remember": [],
+    })
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    reject_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE revision_sheet_versions
+                    SET title = 'Contenu modifié'
+                    WHERE resource_version_id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+    title = db_session.execute(
+        text(
+            """
+            SELECT title
+            FROM revision_sheet_versions
+            WHERE resource_version_id = :version_id
+            """
+        ),
+        {"version_id": version.id},
+    ).scalar_one()
+
+    assert title == "Les fractions"
+
+
+def test_database_prevents_deleting_rejected_resource_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent.model_validate({
+        "schema_version": "1.0",
+        "title": "Les fractions",
+        "grade_level": "6e",
+        "subject": "Mathématiques",
+        "sections": [
+            {
+                "title": "Comparer des fractions",
+                "content": "Une moitié est supérieure à un quart.",
+                "key_points": [
+                    "Une moitié est supérieure à un quart."
+                ],
+            }
+        ],
+        "vocabulary": [],
+        "examples": [],
+        "important_to_remember": [],
+    })
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    reject_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="cannot be deleted"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    DELETE FROM resource_versions
+                    WHERE id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+    status = db_session.execute(
+        text(
+            """
+            SELECT status
+            FROM resource_versions
+            WHERE id = :version_id
+            """
+        ),
+        {"version_id": version.id},
+    ).scalar_one()
+
+    assert status == "rejected"
+
+
+def test_database_prevents_modifying_published_exercise(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = ExerciseSetContent(
+    schema_version="1.0",
+    title="S'entraîner sur les fractions",
+    grade_level="6e",
+    subject="Mathématiques",
+    instructions="Réponds aux dix questions.",
+    exercises=[
+            {
+                "position": position,
+                "exercise_type": "short_answer",
+                "statement": f"Question numéro {position} : combien font 1 + 1 ?",
+                "points": 1,
+                "expected_answer": "2",
+                "accepted_answers": ["2"],
+                "correction": "1 + 1 = 2.",
+                "explanation": "On additionne les deux unités.",
+                "reasoning_type": "memorization",
+                "source_evidence": [
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Une moitié est supérieure à un quart.",
+                    }
+                ],
+            }
+            for position in range(1, 11)
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    exercise = db_session.execute(
+        text(
+            """
+            SELECT id, statement
+            FROM exercises
+            WHERE exercise_set_version_id = :version_id
+            ORDER BY position
+            LIMIT 1
+            """
+        ),
+        {"version_id": version.id},
+    ).mappings().one()
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE exercises
+                    SET statement = 'Énoncé modifié'
+                    WHERE id = :exercise_id
+                    """
+            ),
+            {"exercise_id": exercise["id"]},
+        )
+
+    statement = db_session.execute(
+        text(
+            """
+            SELECT statement
+            FROM exercises
+            WHERE id = :exercise_id
+            """
+        ),
+        {"exercise_id": exercise["id"]},
+    ).scalar_one()
+
+    assert statement == exercise["statement"]
+
+
+def test_database_prevents_modifying_published_version_sources(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Comparer des fractions",
+                "content": "Une moitié est supérieure à un quart.",
+                "key_points": [
+                    "Une moitié est supérieure à un quart."
+                ],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE resource_version_subsection_versions
+                    SET position = 2
+                    WHERE resource_version_id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+
+def test_database_prevents_deleting_published_version_sources(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Comparer des fractions",
+                "content": "Une moitié est supérieure à un quart.",
+                "key_points": [
+                    "Une moitié est supérieure à un quart."
+                ],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(DBAPIError, match="immutable"), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    DELETE FROM resource_version_subsection_versions
+                    WHERE resource_version_id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+
+def test_database_prevents_adding_source_to_published_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Comparer des fractions",
+                "content": "Une moitié est supérieure à un quart.",
+                "key_points": [
+                    "Une moitié est supérieure à un quart."
+                ],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=version.id,
+    )
+
+    with pytest.raises(
+    DBAPIError,
+    match="Content cannot be associated with a published or rejected resource version",
+    ):
+        db_session.execute(
+            text(
+                """
+                    INSERT INTO resource_version_subsection_versions (
+                        resource_version_id,
+                        subsection_version_id,
+                        position
+                    )
+                    SELECT
+                        resource_version_id,
+                        subsection_version_id,
+                        2
+                    FROM resource_version_subsection_versions
+                    WHERE resource_version_id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )
+
+
+def test_database_prevents_inserting_published_resource_version(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Comparer des fractions",
+                "content": "Une moitié est supérieure à un quart.",
+                "key_points": [
+                    "Une moitié est supérieure à un quart."
+                ],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+
+    with pytest.raises(DBAPIError), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    INSERT INTO resource_versions (
+                        id,
+                        resource_id,
+                        version_number,
+                        status
+                    )
+                    VALUES (
+                        '00000000-0000-0000-0000-000000000001',
+                        :resource_id,
+                        2,
+                        'published'
+                    )
+                    """
+            ),
+            {"resource_id": resource.id},
+        )
+
+
+def test_database_prevents_publishing_exercise_set_with_fewer_than_ten_exercises(
+    db_session: Session,
+) -> None:
+    _, chapter, source = create_validated_source(db_session)
+
+    content = ExerciseSetContent(
+        schema_version="1.0",
+        title="S'entraîner sur les fractions",
+        grade_level="6e",
+        subject="Mathématiques",
+        instructions="Réponds aux dix questions.",
+        exercises=[
+            {
+                "position": position,
+                "exercise_type": "short_answer",
+                "statement": f"Question numéro {position} : combien font 1 + 1 ?",
+                "points": 1,
+                "expected_answer": "2",
+                "accepted_answers": ["2"],
+                "correction": "1 + 1 = 2.",
+                "explanation": "On additionne les deux unités.",
+                "reasoning_type": "memorization",
+                "source_evidence": [
+                    {
+                        "subsection_position": 1,
+                        "evidence": "Une moitié est supérieure à un quart.",
+                    }
+                ],
+            }
+            for position in range(1, 11)
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=[source],
+        scope="chapter",
+        chapter_id=chapter.id,
+        created_by_type="ai",
+    )
+    version = resource.versions[0]
+
+    # Suppression volontaire d'un exercice pendant que la version est en draft.
+    db_session.execute(
+        text(
+            """
+            DELETE FROM exercises
+            WHERE id = (
+                SELECT id
+                FROM exercises
+                WHERE exercise_set_version_id = :version_id
+                ORDER BY position DESC
+                LIMIT 1
+            )
+            """
+        ),
+        {"version_id": version.id},
+    )
+
+    version.status = "needs_review"
+    db_session.flush()
+
+    with pytest.raises(DBAPIError), db_session.begin_nested():
+        db_session.execute(
+            text(
+                """
+                    UPDATE resource_versions
+                    SET status = 'published'
+                    WHERE id = :version_id
+                    """
+            ),
+            {"version_id": version.id},
+        )

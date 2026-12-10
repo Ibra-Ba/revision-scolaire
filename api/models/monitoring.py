@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -26,6 +27,23 @@ class GenerationRun(Base):
         CheckConstraint("status IN ('queued','running','succeeded','failed','cancelled')", name="ck_generation_run_status"),
         CheckConstraint("estimated_cost_eur IS NULL OR estimated_cost_eur >= 0", name="ck_generation_cost_nonnegative"),
         CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="ck_generation_duration_nonnegative"),
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="ck_generation_attempt_count_nonnegative",
+        ),
+        CheckConstraint(
+            "max_attempts > 0",
+            name="ck_generation_max_attempts_positive",
+        ),
+        CheckConstraint(
+            "attempt_count <= max_attempts",
+            name="ck_generation_attempts_within_limit",
+        ),
+        Index(
+            "ix_generation_runs_queue",
+            "status",
+            "created_at",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -34,20 +52,28 @@ class GenerationRun(Base):
     provider: Mapped[str | None] = mapped_column(String(80))
     model_name: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued", server_default="queued", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     estimated_cost_eur: Mapped[float | None] = mapped_column(Float)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
+    worker_id: Mapped[str | None] = mapped_column(String(100))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(100))
     source_versions: Mapped[list["GenerationRunSubsectionVersion"]] = relationship(
     back_populates="generation_run",
     cascade="all, delete-orphan",
     order_by="GenerationRunSubsectionVersion.position",
 )
-
-
 class QualityCheck(Base):
     __tablename__ = "quality_checks"
     __table_args__ = (CheckConstraint("status IN ('passed','failed','warning','skipped')", name="ck_quality_check_status"),)

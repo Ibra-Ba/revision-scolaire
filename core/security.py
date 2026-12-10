@@ -7,7 +7,7 @@ from uuid import UUID
 import jwt
 from pwdlib import PasswordHash
 
-from core.config import settings
+from core.security_config import security_settings
 
 password_hash = PasswordHash.recommended()
 
@@ -29,7 +29,7 @@ def create_access_token(user_id: UUID, user_type: str) -> str:
 
     now = datetime.now(UTC)
     expires_at = now + timedelta(
-        minutes=settings.jwt_access_token_expire_minutes
+        minutes=security_settings.jwt_access_token_expire_minutes
     )
 
     payload = {
@@ -41,8 +41,8 @@ def create_access_token(user_id: UUID, user_type: str) -> str:
 
     return jwt.encode(
         payload,
-        settings.jwt_secret_key,
-        algorithm=settings.jwt_algorithm,
+        security_settings.jwt_secret_key,
+        algorithm=security_settings.jwt_algorithm,
     )
 
 
@@ -50,8 +50,8 @@ def decode_access_token(token: str) -> dict:
     """Decode and validate a JWT access token."""
     payload = jwt.decode(
         token,
-        settings.jwt_secret_key,
-        algorithms=[settings.jwt_algorithm],
+        security_settings.jwt_secret_key,
+        algorithms=[security_settings.jwt_algorithm],
         options={"require": ["sub", "type", "iat", "exp"]},
     )
 

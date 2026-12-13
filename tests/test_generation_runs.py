@@ -791,3 +791,183 @@ def test_heartbeat_generation_run_renews_lease(
     assert renewed.heartbeat_at == now
     assert renewed.lease_expires_at == now + timedelta(seconds=300)
 
+
+
+def test_fail_generation_run_requeues_retryable_error(
+    db_session: Session,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from api.services.generation.queue import fail_generation_run
+
+    now = datetime.now(UTC)
+    run = GenerationRun(
+        operation_type="revision_sheet",
+        status="running",
+        attempt_count=1,
+        max_attempts=3,
+        worker_id="worker-current",
+        started_at=now - timedelta(seconds=20),
+        heartbeat_at=now,
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    failed = fail_generation_run(
+        db_session,
+        run_id=run.id,
+        worker_id="worker-current",
+        attempt_count=1,
+        error_code="provider_timeout",
+        retryable=True,
+        now=now,
+    )
+
+    assert failed.status == "queued"
+    assert failed.error_code == "provider_timeout"
+    assert failed.finished_at is None
+    assert failed.worker_id is None
+    assert failed.heartbeat_at is None
+    assert failed.lease_expires_at is None
+    assert failed.started_at is None
+
+
+
+def test_fail_generation_run_fails_when_retry_limit_reached(
+    db_session: Session,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from api.services.generation.queue import fail_generation_run
+
+    now = datetime.now(UTC)
+    run = GenerationRun(
+        operation_type="revision_sheet",
+        status="running",
+        attempt_count=3,
+        max_attempts=3,
+        worker_id="worker-current",
+        started_at=now - timedelta(seconds=20),
+        heartbeat_at=now,
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    failed = fail_generation_run(
+        db_session,
+        run_id=run.id,
+        worker_id="worker-current",
+        attempt_count=3,
+        error_code="provider_timeout",
+        retryable=True,
+        now=now,
+    )
+
+    assert failed.status == "failed"
+    assert failed.error_code == "provider_timeout"
+    assert failed.finished_at == now
+    assert failed.worker_id is None
+    assert failed.heartbeat_at is None
+    assert failed.lease_expires_at is None
+    assert failed.started_at is None
+
+
+
+def test_fail_generation_run_rejects_non_retryable_error(
+    db_session: Session,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from api.services.generation.queue import fail_generation_run
+
+    now = datetime.now(UTC)
+    run = GenerationRun(
+        operation_type="revision_sheet",
+        status="running",
+        attempt_count=1,
+        max_attempts=3,
+        worker_id="worker-current",
+        started_at=now - timedelta(seconds=20),
+        heartbeat_at=now,
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    failed = fail_generation_run(
+        db_session,
+        run_id=run.id,
+        worker_id="worker-current",
+        attempt_count=1,
+        error_code="invalid_generation_output",
+        retryable=False,
+        now=now,
+    )
+
+    assert failed.status == "failed"
+    assert failed.error_code == "invalid_generation_output"
+    assert failed.finished_at == now
+    assert failed.worker_id is None
+    assert failed.heartbeat_at is None
+    assert failed.lease_expires_at is None
+    assert failed.started_at is None
+
+
+
+def test_old_worker_cannot_fail_reclaimed_run(
+    db_session: Session,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from api.services.generation.queue import (
+        GenerationRunOwnershipError,
+        claim_next_generation_run,
+        fail_generation_run,
+        recover_expired_generation_runs,
+    )
+
+    now = datetime.now(UTC)
+    run = GenerationRun(
+        operation_type="revision_sheet",
+        status="running",
+        attempt_count=1,
+        max_attempts=3,
+        worker_id="worker-A",
+        started_at=now - timedelta(minutes=10),
+        heartbeat_at=now - timedelta(minutes=10),
+        lease_expires_at=now - timedelta(minutes=5),
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    recovered = recover_expired_generation_runs(db_session, now=now)
+    assert recovered == 1
+
+    reclaimed = claim_next_generation_run(
+        db_session,
+        worker_id="worker-B",
+        lease_duration_seconds=300,
+    )
+
+    assert reclaimed is not None
+    assert reclaimed.attempt_count == 2
+
+    with pytest.raises(GenerationRunOwnershipError):
+        fail_generation_run(
+            db_session,
+            run_id=run.id,
+            worker_id="worker-A",
+            attempt_count=1,
+            error_code="provider_timeout",
+            retryable=True,
+            now=now,
+        )
+
+    db_session.refresh(run)
+
+    assert run.status == "running"
+    assert run.worker_id == "worker-B"
+    assert run.attempt_count == 2
+    assert run.finished_at is None

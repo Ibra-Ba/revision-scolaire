@@ -240,3 +240,54 @@ def heartbeat_generation_run(
     return run
 
 
+
+def fail_generation_run(
+    db: Session,
+    *,
+    run_id: UUID,
+    worker_id: str,
+    attempt_count: int,
+    error_code: str,
+    retryable: bool,
+    now: datetime | None = None,
+) -> GenerationRun:
+    """Record a failed attempt and optionally requeue the generation run."""
+
+    if not error_code.strip():
+        raise ValueError("Error code cannot be blank.")
+
+    failure_time = now or datetime.now(UTC)
+
+    run = lock_generation_run_for_worker(
+        db,
+        run_id=run_id,
+        worker_id=worker_id,
+        attempt_count=attempt_count,
+        now=failure_time,
+    )
+
+    if run.started_at is not None:
+        run.duration_ms = int(
+            (failure_time - run.started_at).total_seconds() * 1000
+        )
+
+    can_retry = retryable and run.attempt_count < run.max_attempts
+
+    if can_retry:
+        run.status = "queued"
+        run.finished_at = None
+    else:
+        run.status = "failed"
+        run.finished_at = failure_time
+
+    run.error_code = error_code
+    run.worker_id = None
+    run.heartbeat_at = None
+    run.lease_expires_at = None
+    run.started_at = None
+
+    db.flush()
+
+    return run
+
+

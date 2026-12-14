@@ -1,4 +1,3 @@
-
 import hashlib
 from datetime import UTC, datetime, timedelta
 
@@ -32,9 +31,7 @@ def create_version(
         subsection_id=subsection.id,
         version_number=1,
         source_text=source_text,
-        content_hash=hashlib.sha256(
-            source_text.encode("utf-8")
-        ).hexdigest(),
+        content_hash=hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
         validated_by=adult.id,
         validator_type="adult",
         validated_at=datetime.now(UTC),
@@ -131,11 +128,19 @@ def test_create_generation_run_with_one_source(
         db_session,
         sources,
         operation_type="revision_sheet",
+        request_payload={
+            "scope": "chapter",
+            "chapter_id": str(subsection.chapter_id),
+        },
     )
 
     assert run.id is not None
     assert run.status == "queued"
     assert run.operation_type == "revision_sheet"
+    assert run.request_payload == {
+        "scope": "chapter",
+        "chapter_id": str(subsection.chapter_id),
+    }
     assert run.subsection_id == subsection.id
 
     associations = db_session.scalars(
@@ -145,9 +150,7 @@ def test_create_generation_run_with_one_source(
     ).all()
 
     assert len(associations) == 1
-    assert associations[0].subsection_version_id == (
-        sources[0].subsection_version_id
-    )
+    assert associations[0].subsection_version_id == (sources[0].subsection_version_id)
     assert associations[0].position == 1
 
 
@@ -156,6 +159,7 @@ def test_create_generation_run_with_multiple_sources(
 ) -> None:
     from api.services.generation.runs import create_generation_run
     from api.services.generation.sources import get_validated_sources
+    from api.services.resources.publication import publish_resource_version
 
     _, child, subsections = create_generation_context(db_session)
     first, second = subsections
@@ -165,11 +169,48 @@ def test_create_generation_run_with_multiple_sources(
         child.id,
         [second.id, first.id],
     )
+    from api.schemas.generation import RevisionSheetContent
+    from api.services.resources.versions import create_initial_resource
 
+    revision_content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Réviser les fractions",
+        grade_level=child.grade_level,
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Notions essentielles",
+                "content": "Une fraction représente une partie d'un tout.",
+                "key_points": ["Le numérateur indique les parts prises."],
+            }
+        ],
+    )
+
+    revision_resource = create_initial_resource(
+        db_session,
+        content=revision_content,
+        sources=sources,
+        scope="chapter",
+        chapter_id=first.chapter_id,
+        created_by_type="ai",
+    )
+
+    revision_sheet_version_id = revision_resource.versions[0].id
+    revision_resource.versions[0].status = "needs_review"
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=revision_sheet_version_id,
+    )
     run = create_generation_run(
         db_session,
         sources,
         operation_type="exercise_set",
+        request_payload={
+            "scope": "chapter",
+            "chapter_id": str(first.chapter_id),
+            "revision_sheet_version_id": str(revision_sheet_version_id),
+        },
     )
 
     assert run.status == "queued"
@@ -178,21 +219,14 @@ def test_create_generation_run_with_multiple_sources(
 
     associations = db_session.scalars(
         select(GenerationRunSubsectionVersion)
-        .where(
-            GenerationRunSubsectionVersion.generation_run_id == run.id
-        )
+        .where(GenerationRunSubsectionVersion.generation_run_id == run.id)
         .order_by(GenerationRunSubsectionVersion.position)
     ).all()
 
     assert len(associations) == 2
-    assert associations[0].subsection_version_id == (
-        sources[0].subsection_version_id
-    )
-    assert associations[1].subsection_version_id == (
-        sources[1].subsection_version_id
-    )
+    assert associations[0].subsection_version_id == (sources[0].subsection_version_id)
+    assert associations[1].subsection_version_id == (sources[1].subsection_version_id)
     assert [item.position for item in associations] == [1, 2]
-
 
 
 def test_create_generation_run_rejects_empty_sources(
@@ -249,6 +283,10 @@ def test_create_generation_run_does_not_commit_transaction(
         db_session,
         sources,
         operation_type="revision_sheet",
+        request_payload={
+            "scope": "chapter",
+            "chapter_id": str(subsections[0].chapter_id),
+        },
     )
 
     run_id = run.id
@@ -285,10 +323,7 @@ def test_claim_next_generation_run(
     assert claimed.started_at is not None
     assert claimed.heartbeat_at is not None
     assert claimed.lease_expires_at is not None
-    assert (
-        claimed.lease_expires_at - claimed.heartbeat_at
-        == timedelta(seconds=300)
-    )
+    assert claimed.lease_expires_at - claimed.heartbeat_at == timedelta(seconds=300)
 
 
 def test_claim_next_generation_run_returns_none_when_queue_is_empty(
@@ -511,7 +546,6 @@ def test_recover_expired_runs_ignores_active_lease(
     assert run.worker_id == "worker-active"
 
 
-
 def test_lock_generation_run_for_worker_accepts_current_owner(
     db_session: Session,
 ) -> None:
@@ -611,7 +645,7 @@ def test_lock_generation_run_for_worker_rejects_old_attempt(
 def test_lock_generation_run_for_worker_rejects_expired_lease(
     db_session: Session,
 ) -> None:
-    
+
     from api.services.generation.queue import (
         GenerationRunOwnershipError,
         lock_generation_run_for_worker,
@@ -637,7 +671,6 @@ def test_lock_generation_run_for_worker_rejects_expired_lease(
             attempt_count=1,
             now=now,
         )
-
 
 
 def test_complete_generation_run_success(
@@ -686,7 +719,6 @@ def test_complete_generation_run_success(
     assert completed.worker_id is None
     assert completed.heartbeat_at is None
     assert completed.lease_expires_at is None
-
 
 
 def test_old_worker_cannot_complete_reclaimed_run(
@@ -754,7 +786,6 @@ def test_old_worker_cannot_complete_reclaimed_run(
     assert run.finished_at is None
 
 
-
 def test_heartbeat_generation_run_renews_lease(
     db_session: Session,
 ) -> None:
@@ -790,7 +821,6 @@ def test_heartbeat_generation_run_renews_lease(
     assert renewed.attempt_count == 2
     assert renewed.heartbeat_at == now
     assert renewed.lease_expires_at == now + timedelta(seconds=300)
-
 
 
 def test_fail_generation_run_requeues_retryable_error(
@@ -833,7 +863,6 @@ def test_fail_generation_run_requeues_retryable_error(
     assert failed.started_at is None
 
 
-
 def test_fail_generation_run_fails_when_retry_limit_reached(
     db_session: Session,
 ) -> None:
@@ -874,7 +903,6 @@ def test_fail_generation_run_fails_when_retry_limit_reached(
     assert failed.started_at is None
 
 
-
 def test_fail_generation_run_rejects_non_retryable_error(
     db_session: Session,
 ) -> None:
@@ -913,7 +941,6 @@ def test_fail_generation_run_rejects_non_retryable_error(
     assert failed.heartbeat_at is None
     assert failed.lease_expires_at is None
     assert failed.started_at is None
-
 
 
 def test_old_worker_cannot_fail_reclaimed_run(
@@ -971,3 +998,297 @@ def test_old_worker_cannot_fail_reclaimed_run(
     assert run.worker_id == "worker-B"
     assert run.attempt_count == 2
     assert run.finished_at is None
+
+
+def test_create_generation_run_rejects_source_from_another_chapter(
+    db_session: Session,
+) -> None:
+    from api.services.generation.runs import create_generation_run
+    from api.services.generation.sources import get_validated_sources
+
+    adult, child, subsections = create_generation_context(db_session)
+    original_chapter_id = subsections[0].chapter_id
+
+    subject = db_session.scalar(
+        select(Subject).where(Subject.child_id == child.id)
+    )
+    assert subject is not None
+
+    other_chapter = Chapter(
+        subject_id=subject.id,
+        title="Les nombres décimaux",
+        position=2,
+    )
+    db_session.add(other_chapter)
+    db_session.flush()
+
+    other_subsection = Subsection(
+        chapter_id=other_chapter.id,
+        title="Comparer des nombres décimaux",
+        position=1,
+        source_text="Pour comparer deux nombres décimaux, on compare leurs chiffres.",
+        status="approved",
+        validated_by=adult.id,
+        validator_type="adult",
+        validated_at=datetime.now(UTC),
+    )
+    db_session.add(other_subsection)
+    db_session.flush()
+    create_version(db_session, other_subsection, adult)
+
+    sources = get_validated_sources(
+        db_session,
+        child.id,
+        [other_subsection.id],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="All sources must belong to the specified chapter",
+    ):
+        create_generation_run(
+            db_session,
+            sources,
+            operation_type="revision_sheet",
+            request_payload={
+                "scope": "chapter",
+                "chapter_id": str(original_chapter_id),
+            },
+        )
+
+
+def test_regeneration_rejects_different_subsection_scope(
+    db_session: Session,
+) -> None:
+    from api.schemas.generation import RevisionSheetContent
+    from api.services.generation.runs import create_generation_run
+    from api.services.generation.sources import get_validated_sources
+    from api.services.resources.versions import create_initial_resource
+
+    _, child, subsections = create_generation_context(db_session)
+    first, second = subsections
+
+    initial_sources = get_validated_sources(
+        db_session,
+        child.id,
+        [first.id],
+    )
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Réviser les fractions",
+        grade_level=child.grade_level,
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Notions essentielles",
+                "content": "Une fraction représente une partie d'un tout.",
+                "key_points": ["Le numérateur indique les parts prises."],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=initial_sources,
+        scope="subsections",
+        created_by_type="ai",
+    )
+
+    expanded_sources = get_validated_sources(
+        db_session,
+        child.id,
+        [first.id, second.id],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="New sources must preserve the resource subsection scope",
+    ):
+        create_generation_run(
+            db_session,
+            expanded_sources,
+            operation_type="revision_sheet",
+            request_payload={"resource_id": str(resource.id)},
+        )
+
+
+def test_regeneration_rejects_source_from_another_chapter(
+    db_session: Session,
+) -> None:
+    from api.schemas.generation import RevisionSheetContent
+    from api.services.generation.runs import create_generation_run
+    from api.services.generation.sources import get_validated_sources
+    from api.services.resources.versions import create_initial_resource
+
+    adult, child, subsections = create_generation_context(db_session)
+    first = subsections[0]
+
+    subject = db_session.scalar(
+        select(Subject).where(Subject.child_id == child.id)
+    )
+    assert subject is not None
+
+    other_chapter = Chapter(
+        subject_id=subject.id,
+        title="Les nombres décimaux",
+        position=2,
+    )
+    db_session.add(other_chapter)
+    db_session.flush()
+
+    other_subsection = Subsection(
+        chapter_id=other_chapter.id,
+        title="Comparer des nombres décimaux",
+        position=1,
+        source_text="Pour comparer deux nombres décimaux, on compare leurs chiffres.",
+        status="approved",
+        validated_by=adult.id,
+        validator_type="adult",
+        validated_at=datetime.now(UTC),
+    )
+    db_session.add(other_subsection)
+    db_session.flush()
+    create_version(db_session, other_subsection, adult)
+
+    initial_sources = get_validated_sources(
+        db_session,
+        child.id,
+        [first.id],
+    )
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Réviser les fractions",
+        grade_level=child.grade_level,
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Notions essentielles",
+                "content": "Une fraction représente une partie d'un tout.",
+                "key_points": ["Le numérateur indique les parts prises."],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=initial_sources,
+        scope="chapter",
+        chapter_id=first.chapter_id,
+        created_by_type="ai",
+    )
+
+    foreign_sources = get_validated_sources(
+        db_session,
+        child.id,
+        [other_subsection.id],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="All sources must belong to the specified chapter",
+    ):
+        create_generation_run(
+            db_session,
+            foreign_sources,
+            operation_type="revision_sheet",
+            request_payload={"resource_id": str(resource.id)},
+        )
+
+
+def test_exercise_generation_rejects_different_source_versions(
+    db_session: Session,
+) -> None:
+    from api.schemas.generation import RevisionSheetContent
+    from api.services.generation.runs import create_generation_run
+    from api.services.generation.sources import get_validated_sources
+    from api.services.resources.publication import publish_resource_version
+    from api.services.resources.versions import create_initial_resource
+
+    adult, child, subsections = create_generation_context(db_session)
+    subsection = subsections[0]
+
+    original_sources = get_validated_sources(
+        db_session,
+        child.id,
+        [subsection.id],
+    )
+
+    content = RevisionSheetContent(
+        schema_version="1.0",
+        title="Réviser les fractions",
+        grade_level=child.grade_level,
+        subject="Mathématiques",
+        sections=[
+            {
+                "title": "Notions essentielles",
+                "content": "Une fraction représente une partie d'un tout.",
+                "key_points": ["Le numérateur indique les parts prises."],
+            }
+        ],
+    )
+
+    resource = create_initial_resource(
+        db_session,
+        content=content,
+        sources=original_sources,
+        scope="chapter",
+        chapter_id=subsection.chapter_id,
+        created_by_type="ai",
+    )
+
+    revision_sheet_version_id = resource.versions[0].id
+    resource.versions[0].status = "needs_review"
+
+    publish_resource_version(
+        db_session,
+        resource_version_id=revision_sheet_version_id,
+    )
+
+    new_source_text = (
+        "Une fraction représente une division entre deux nombres."
+    )
+    new_version = SubsectionVersion(
+        subsection_id=subsection.id,
+        version_number=2,
+        source_text=new_source_text,
+        content_hash=hashlib.sha256(
+            new_source_text.encode("utf-8")
+        ).hexdigest(),
+        validated_by=adult.id,
+        validator_type="adult",
+        validated_at=datetime.now(UTC),
+    )
+    db_session.add(new_version)
+    db_session.flush()
+
+    latest_sources = get_validated_sources(
+        db_session,
+        child.id,
+        [subsection.id],
+    )
+
+    assert latest_sources[0].subsection_version_id == new_version.id
+    assert latest_sources[0].subsection_version_id != (
+        original_sources[0].subsection_version_id
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Exercise sources must match the published revision sheet sources",
+    ):
+        create_generation_run(
+            db_session,
+            latest_sources,
+            operation_type="exercise_set",
+            request_payload={
+                "scope": "chapter",
+                "chapter_id": str(subsection.chapter_id),
+                "revision_sheet_version_id": str(
+                    revision_sheet_version_id
+                ),
+            },
+        )

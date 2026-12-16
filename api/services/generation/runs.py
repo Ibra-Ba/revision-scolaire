@@ -197,6 +197,9 @@ def create_generation_run(
     if not sources:
         raise ValueError("At least one generation source is required.")
 
+    if not isinstance(operation_type, str):
+        raise TypeError("Operation type must be a string.")
+
     if not operation_type.strip():
         raise ValueError("Operation type cannot be blank.")
 

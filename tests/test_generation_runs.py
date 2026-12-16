@@ -1292,3 +1292,97 @@ def test_exercise_generation_rejects_different_source_versions(
                 ),
             },
         )
+
+
+def test_create_generation_run_rejects_sources_from_different_children(
+    db_session: Session,
+) -> None:
+    from api.services.generation.runs import create_generation_run
+    from api.services.generation.sources import get_validated_sources
+
+    # 1. Créer le premier enfant et ses sous-sections.
+    adult, first_child, first_subsections = create_generation_context(
+        db_session
+    )
+    first_subsection = first_subsections[0]
+
+    # 2. Créer un deuxième enfant rattaché au même adulte.
+    second_child = Child(
+        adult_user_id=adult.id,
+        first_name="SecondGenerationRunsChild",
+        password_hash=hash_password("ChildPassword456"),
+        grade_level="6e",
+        is_active=True,
+    )
+    db_session.add(second_child)
+    db_session.flush()
+
+    # 3. Créer une matière, un chapitre et une sous-section
+    #    pour le deuxième enfant.
+    second_subject = Subject(
+        child_id=second_child.id,
+        name="Français",
+        position=1,
+    )
+    db_session.add(second_subject)
+    db_session.flush()
+
+    second_chapter = Chapter(
+        subject_id=second_subject.id,
+        title="La grammaire",
+        position=1,
+    )
+    db_session.add(second_chapter)
+    db_session.flush()
+
+    second_subsection = Subsection(
+        chapter_id=second_chapter.id,
+        title="Le présent de l'indicatif",
+        position=1,
+        source_text="Le présent exprime une action actuelle ou habituelle.",
+        status="approved",
+        validated_by=adult.id,
+        validator_type="adult",
+        validated_at=datetime.now(UTC),
+    )
+    db_session.add(second_subsection)
+    db_session.flush()
+
+    create_version(db_session, second_subsection, adult)
+
+    # 4. Récupérer séparément les sources des deux enfants.
+    first_sources = get_validated_sources(
+        db_session,
+        first_child.id,
+        [first_subsection.id],
+    )
+    second_sources = get_validated_sources(
+        db_session,
+        second_child.id,
+        [second_subsection.id],
+    )
+
+    # 5. Construire une liste mélangée avec des positions consécutives.
+    mixed_sources = [
+        first_sources[0],
+        second_sources[0],
+    ]
+
+    from dataclasses import replace
+
+    mixed_sources = [
+        replace(source, position=position)
+        for position, source in enumerate(mixed_sources, start=1)
+    ]
+
+    # 6. La génération doit être refusée.
+    with pytest.raises(
+        ValueError,
+        match="same child",
+    ):
+        create_generation_run(
+            db_session,
+            mixed_sources,
+            operation_type="revision_sheet",
+            request_payload={"scope": "subsections"},
+        )

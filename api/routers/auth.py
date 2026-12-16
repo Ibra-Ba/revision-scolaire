@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 from api.auth import CurrentUser
 from api.dependencies import get_db
 from api.models import AdultUser, Child
-from api.schemas.auth import ChildLoginRequest, CurrentUserRead, LoginRequest, TokenResponse
+from api.schemas.auth import (
+    ChildLoginRequest,
+    CurrentUserRead,
+    LoginRequest,
+    TokenResponse,
+)
 from core.security import create_access_token, verify_password
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])

@@ -391,3 +391,56 @@ def test_get_validated_sources_rejects_unvalidated_latest_version(
             [subsection.id],
         )
 
+
+
+def test_get_validated_sources_accepts_published_subsection(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    subsection = source_subsections[0]
+    subsection.status = "published"
+    db_session.flush()
+
+    add_version(
+        db_session,
+        subsection,
+        source_adult,
+        1,
+        subsection.source_text,
+    )
+
+    result = get_validated_sources(
+        db_session,
+        source_child.id,
+        [subsection.id],
+    )
+
+    assert len(result) == 1
+    assert result[0].subsection_id == subsection.id
+
+
+def test_get_validated_sources_preserves_content_hash(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    subsection = source_subsections[0]
+    version = add_version(
+        db_session,
+        subsection,
+        source_adult,
+        1,
+        subsection.source_text,
+    )
+
+    result = get_validated_sources(
+        db_session,
+        source_child.id,
+        [subsection.id],
+    )
+
+    assert result[0].subsection_version_id == version.id
+    assert result[0].content_hash == version.content_hash

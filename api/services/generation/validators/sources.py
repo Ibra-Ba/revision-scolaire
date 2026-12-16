@@ -4,7 +4,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.models.curriculum import Chapter, Subsection, SubsectionVersion
+from api.models.curriculum import (
+    Chapter,
+    Subject,
+    Subsection,
+    SubsectionVersion,
+)
 from api.services.generation.sources import GenerationSource
 
 
@@ -53,6 +58,18 @@ def validate_generation_sources(
 
     if len(subsections_by_id) != len(sources):
         raise ValueError("One or more source subsections were not found.")
+    if scope == "subsections":
+        child_ids = db.scalars(
+            select(Subject.child_id)
+            .join(Chapter, Chapter.subject_id == Subject.id)
+            .join(Subsection, Subsection.chapter_id == Chapter.id)
+            .where(Subsection.id.in_(subsection_ids))
+            .distinct()
+        ).all()
+        if len(child_ids) != 1:
+            raise ValueError(
+                "All source subsections must belong to the same child."
+            )
 
     versions = list(
         db.scalars(
@@ -72,23 +89,18 @@ def validate_generation_sources(
 
         if version.subsection_id != subsection.id:
             raise ValueError("Source version does not belong to its subsection.")
-
         if subsection.status not in {"approved", "published"}:
             raise ValueError("Source subsection is not validated.")
-
         if version.validated_at is None:
             raise ValueError("Source subsection version is not validated.")
-
-        if not version.source_text.strip():
+        if not version.source_text or not version.source_text.strip():
             raise ValueError("Source text cannot be blank.")
-
         if (
             source.title != subsection.title
             or source.source_text != version.source_text
             or source.content_hash != version.content_hash
         ):
             raise ValueError("Generation source does not match the stored source.")
-
         if scope == "chapter" and subsection.chapter_id != chapter_id:
             raise ValueError("All sources must belong to the specified chapter.")
 

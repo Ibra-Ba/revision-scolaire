@@ -21,6 +21,8 @@ class FakeGenerationRun:
     id: object
     attempt_count: int
     worker_id: str
+    operation_type: str = "revision_sheet"
+    request_payload: dict | None = None
 
 
 def make_settings() -> WorkerSettings:
@@ -39,9 +41,11 @@ def make_run(
     attempt_count: int = 1,
 ) -> FakeGenerationRun:
     return FakeGenerationRun(
-        id=uuid4(),
-        attempt_count=attempt_count,
-        worker_id=worker_id,
+    id=uuid4(),
+    attempt_count=attempt_count,
+    worker_id=worker_id,
+    operation_type="revision_sheet",
+    request_payload={"scope": "chapter"},
     )
 
 

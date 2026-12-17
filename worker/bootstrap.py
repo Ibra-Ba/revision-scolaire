@@ -14,6 +14,7 @@ from api.services.generation.queue import (
 )
 from core.database import SessionLocal, engine
 from worker.config import WorkerSettings, worker_settings
+from worker.contracts import ClaimedGenerationRun
 from worker.runner import run_worker
 
 T = TypeVar("T")
@@ -45,12 +46,33 @@ def _recover_runs() -> int:
 def _claim_run(
     worker_id: str,
     lease_duration_seconds: int,
-) -> Any:
-    return _execute_transaction(
-        claim_next_generation_run,
-        worker_id=worker_id,
-        lease_duration_seconds=lease_duration_seconds,
-    )
+) -> ClaimedGenerationRun | None:
+    with SessionLocal() as db:
+        try:
+            run = claim_next_generation_run(
+                db,
+                worker_id=worker_id,
+                lease_duration_seconds=lease_duration_seconds,
+            )
+
+            if run is None:
+                db.commit()
+                return None
+
+            claimed_run = ClaimedGenerationRun(
+                id=run.id,
+                worker_id=run.worker_id,
+                attempt_count=run.attempt_count,
+                operation_type=run.operation_type,
+                request_payload=dict(run.request_payload),
+            )
+
+            db.commit()
+            return claimed_run
+
+        except Exception:
+            db.rollback()
+            raise
 
 
 def _heartbeat_run(

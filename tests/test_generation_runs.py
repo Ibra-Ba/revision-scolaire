@@ -109,6 +109,28 @@ def create_generation_context(
     return adult, child, subsections
 
 
+@pytest.fixture
+def running_generation_run(db_session: Session) -> GenerationRun:
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+
+    run = GenerationRun(
+        operation_type="revision_sheet",
+        status="running",
+        attempt_count=1,
+        max_attempts=3,
+        worker_id="worker-current",
+        started_at=now - timedelta(seconds=12),
+        heartbeat_at=now,
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    return run
+
+
 def test_create_generation_run_with_one_source(
     db_session: Session,
 ) -> None:
@@ -721,6 +743,37 @@ def test_complete_generation_run_success(
     assert completed.lease_expires_at is None
 
 
+@pytest.mark.parametrize(
+    ("input_tokens", "output_tokens"),
+    [
+        (-1, 100),
+        (100, -1),
+        (True, 100),
+        (100, False),
+        (1.5, 100),
+        (100, 2.5),
+    ],
+)
+def test_complete_generation_run_rejects_invalid_tokens(
+    db_session: Session,
+    running_generation_run: GenerationRun,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    from api.services.generation.queue import complete_generation_run
+
+    with pytest.raises((TypeError, ValueError)):
+        complete_generation_run(
+            db_session,
+            run_id=running_generation_run.id,
+            worker_id="worker-current",
+            attempt_count=1,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            estimated_cost_eur=0.001,
+        )
+
+
 def test_old_worker_cannot_complete_reclaimed_run(
     db_session: Session,
 ) -> None:
@@ -785,6 +838,35 @@ def test_old_worker_cannot_complete_reclaimed_run(
     assert run.attempt_count == 2
     assert run.finished_at is None
 
+
+@pytest.mark.parametrize(
+    "cost",
+    [
+        -0.001,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        "0.001",
+    ],
+)
+def test_complete_generation_run_rejects_invalid_cost(
+    db_session: Session,
+    running_generation_run: GenerationRun,
+    cost: float,
+) -> None:
+    from api.services.generation.queue import complete_generation_run
+
+    with pytest.raises((TypeError, ValueError)):
+        complete_generation_run(
+            db_session,
+            run_id=running_generation_run.id,
+            worker_id="worker-current",
+            attempt_count=1,
+            input_tokens=100,
+            output_tokens=50,
+            estimated_cost_eur=cost,
+        )
 
 def test_heartbeat_generation_run_renews_lease(
     db_session: Session,

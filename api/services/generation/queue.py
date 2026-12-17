@@ -1,6 +1,7 @@
 
 """PostgreSQL-backed queue for generation runs."""
 
+import math
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -169,8 +170,22 @@ def complete_generation_run(
 
     completion_time = now or datetime.now(UTC)
 
+    if type(input_tokens) is not int:
+        raise TypeError("input_tokens must be an integer.")
+
+    if type(output_tokens) is not int:
+        raise TypeError("output_tokens must be an integer.")
+
     if input_tokens < 0 or output_tokens < 0:
         raise ValueError("Token counts cannot be negative.")
+
+    if isinstance(estimated_cost_eur, bool) or not isinstance(
+        estimated_cost_eur, (int, float)
+    ):
+        raise TypeError("estimated_cost_eur must be a number.")
+
+    if not math.isfinite(estimated_cost_eur):
+        raise ValueError("estimated_cost_eur must be finite.")
 
     if estimated_cost_eur < 0:
         raise ValueError("Estimated cost cannot be negative.")

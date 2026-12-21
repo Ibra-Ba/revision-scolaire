@@ -13,7 +13,13 @@ from api.models.curriculum import (
     Subsection,
     SubsectionVersion,
 )
-from api.services.generation.sources import get_validated_sources
+from api.services.generation.runs import create_generation_run
+from api.services.generation.sources import (
+    GenerationSource,
+    get_generation_run_context,
+    get_generation_run_sources,
+    get_validated_sources,
+)
 from core.security import hash_password
 
 
@@ -444,3 +450,266 @@ def test_get_validated_sources_preserves_content_hash(
 
     assert result[0].subsection_version_id == version.id
     assert result[0].content_hash == version.content_hash
+
+
+def test_get_generation_run_sources_uses_pinned_version(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    subsection = source_subsections[0]
+
+    original_text = "Contenu validé au moment de la génération."
+    original_version = add_version(
+        db_session,
+        subsection,
+        source_adult,
+        1,
+        original_text,
+    )
+
+    sources = get_validated_sources(
+        db_session,
+        source_child.id,
+        [subsection.id],
+    )
+
+    run = create_generation_run(
+    db_session,
+    sources=sources,
+    operation_type="revision_sheet",
+    request_payload={"scope": "subsections"},
+    )
+
+    newer_text = "Contenu modifié et validé ultérieurement."
+    add_version(
+        db_session,
+        subsection,
+        source_adult,
+        2,
+        newer_text,
+    )
+
+    result = get_generation_run_sources(db_session, run.id)
+
+    assert len(result) == 1
+    assert result[0].subsection_id == subsection.id
+    assert result[0].subsection_version_id == original_version.id
+    assert result[0].position == 1
+    assert result[0].source_text == original_text
+    assert result[0].content_hash == original_version.content_hash
+
+
+def test_get_generation_run_context_returns_child_grade_and_subject(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    subsection = source_subsections[0]
+
+    add_version(
+        db_session,
+        subsection,
+        source_adult,
+        1,
+        subsection.source_text,
+    )
+
+    sources = get_validated_sources(
+        db_session,
+        source_child.id,
+        [subsection.id],
+    )
+
+    run = create_generation_run(
+        db_session,
+        sources=sources,
+        operation_type="revision_sheet",
+        request_payload={"scope": "subsections"},
+    )
+
+    context = get_generation_run_context(db_session, run.id)
+
+    assert context.grade_level == "6e"
+    assert context.subject == "Mathématiques"
+
+
+def test_get_generation_run_context_rejects_multiple_subjects(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    first_subsection = source_subsections[0]
+
+    add_version(
+        db_session,
+        first_subsection,
+        source_adult,
+        1,
+        first_subsection.source_text,
+    )
+
+    # Create a second subject for the same child.
+    subject = Subject(
+        child_id=source_child.id,
+        name="Français",
+        position=2,
+    )
+    db_session.add(subject)
+    db_session.flush()
+
+    chapter = Chapter(
+        subject_id=subject.id,
+        title="La grammaire",
+        position=1,
+    )
+    db_session.add(chapter)
+    db_session.flush()
+
+    second_subsection = Subsection(
+        chapter_id=chapter.id,
+        title="Le sujet et le verbe",
+        position=1,
+        source_text="Le verbe s'accorde avec son sujet.",
+        status="approved",
+        validated_by=source_adult.id,
+        validator_type="adult",
+        validated_at=datetime.now(UTC),
+    )
+    db_session.add(second_subsection)
+    db_session.flush()
+
+    add_version(
+        db_session,
+        second_subsection,
+        source_adult,
+        1,
+        second_subsection.source_text,
+    )
+
+    sources = get_validated_sources(
+        db_session,
+        source_child.id,
+        [first_subsection.id, second_subsection.id],
+    )
+
+    run = create_generation_run(
+        db_session,
+        sources=sources,
+        operation_type="revision_sheet",
+        request_payload={"scope": "subsections"},
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="single subject",
+    ):
+        get_generation_run_context(db_session, run.id)
+
+
+def test_get_generation_run_context_rejects_multiple_children(
+    db_session: Session,
+    source_child: Child,
+    source_adult: AdultUser,
+    source_subsections: list[Subsection],
+) -> None:
+    first_subsection = source_subsections[0]
+
+    add_version(
+        db_session,
+        first_subsection,
+        source_adult,
+        1,
+        first_subsection.source_text,
+    )
+
+    # Create a second child.
+    second_child = Child(
+        adult_user_id=source_adult.id,
+        first_name="SecondGenerationSourcesChild",
+        password_hash=hash_password("SecondChildPassword123"),
+        grade_level="CM2",
+        is_active=True,
+    )
+    db_session.add(second_child)
+    db_session.flush()
+
+    # Create the same subject for the second child.
+    second_subject = Subject(
+        child_id=second_child.id,
+        name="Mathématiques",
+        position=1,
+    )
+    db_session.add(second_subject)
+    db_session.flush()
+
+    second_chapter = Chapter(
+        subject_id=second_subject.id,
+        title="Les opérations",
+        position=1,
+    )
+    db_session.add(second_chapter)
+    db_session.flush()
+
+    second_subsection = Subsection(
+        chapter_id=second_chapter.id,
+        title="La multiplication",
+        position=1,
+        source_text="La multiplication est une addition répétée.",
+        status="approved",
+        validated_by=source_adult.id,
+        validator_type="adult",
+        validated_at=datetime.now(UTC),
+    )
+    db_session.add(second_subsection)
+    db_session.flush()
+
+    add_version(
+        db_session,
+        second_subsection,
+        source_adult,
+        1,
+        second_subsection.source_text,
+    )
+
+    # Build the generation sources.
+    first_sources = get_validated_sources(
+        db_session,
+        source_child.id,
+        [first_subsection.id],
+    )
+
+    second_sources = get_validated_sources(
+        db_session,
+        second_child.id,
+        [second_subsection.id],
+    )
+
+    sources = [
+        first_sources[0],
+        second_sources[0],
+    ]
+
+    sources[1] = GenerationSource(
+        subsection_id=sources[1].subsection_id,
+        subsection_version_id=sources[1].subsection_version_id,
+        position=2,
+        title=sources[1].title,
+        source_text=sources[1].source_text,
+        content_hash=sources[1].content_hash,
+    )
+
+    # The generation run must reject sources from multiple children.
+    with pytest.raises(
+        ValueError,
+        match="same child",
+    ):
+        create_generation_run(
+            db_session,
+            sources=sources,
+            operation_type="revision_sheet",
+            request_payload={"scope": "subsections"},
+        )

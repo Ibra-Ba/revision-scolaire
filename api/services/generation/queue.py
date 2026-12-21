@@ -163,7 +163,7 @@ def complete_generation_run(
     attempt_count: int,
     input_tokens: int,
     output_tokens: int,
-    estimated_cost_eur: float,
+    estimated_cost_eur: float | None,
     now: datetime | None = None,
 ) -> GenerationRun:
     """Mark a generation run as successfully completed."""
@@ -179,17 +179,17 @@ def complete_generation_run(
     if input_tokens < 0 or output_tokens < 0:
         raise ValueError("Token counts cannot be negative.")
 
-    if isinstance(estimated_cost_eur, bool) or not isinstance(
-        estimated_cost_eur, (int, float)
-    ):
-        raise TypeError("estimated_cost_eur must be a number.")
+    if estimated_cost_eur is not None:
+        if isinstance(estimated_cost_eur, bool) or not isinstance(
+            estimated_cost_eur, (int, float)
+        ):
+            raise TypeError("estimated_cost_eur must be a number or None.")
 
-    if not math.isfinite(estimated_cost_eur):
-        raise ValueError("estimated_cost_eur must be finite.")
+        if not math.isfinite(estimated_cost_eur):
+            raise ValueError("estimated_cost_eur must be finite.")
 
-    if estimated_cost_eur < 0:
-        raise ValueError("Estimated cost cannot be negative.")
-
+        if estimated_cost_eur < 0:
+            raise ValueError("Estimated cost cannot be negative.")
     run = lock_generation_run_for_worker(
         db,
         run_id=run_id,

@@ -76,10 +76,14 @@ def test_generation_execution_result_rejects_invalid_cost(cost):
         )
 
 
-def test_generation_execution_result_rejects_missing_cost():
-    with pytest.raises(TypeError):
-        GenerationExecutionResult(
-            input_tokens=100,
-            output_tokens=50,
-            estimated_cost_eur=None,
-        )
+
+def test_generation_execution_result_accepts_missing_cost():
+    result = GenerationExecutionResult(
+        input_tokens=100,
+        output_tokens=200,
+        estimated_cost_eur=None,
+    )
+
+    assert result.input_tokens == 100
+    assert result.output_tokens == 200
+    assert result.estimated_cost_eur is None

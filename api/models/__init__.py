@@ -10,6 +10,7 @@ from api.models.curriculum import (
 from api.models.learning import ExerciseAttempt, ExerciseSession
 from api.models.monitoring import (
     GenerationRun,
+    GenerationRunOutput,
     GenerationRunSubsectionVersion,
     MonitoringAlert,
     QualityCheck,
@@ -34,6 +35,7 @@ __all__ = [
     "ExerciseSession",
     "ExerciseSet",
     "GenerationRun",
+    "GenerationRunOutput",
     "GenerationRunSubsectionVersion",
     "MonitoringAlert",
     "QualityCheck",

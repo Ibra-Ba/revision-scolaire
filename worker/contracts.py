@@ -17,13 +17,14 @@ class ClaimedGenerationRun:
     request_payload: dict[str, Any]
 
 
+
 @dataclass(frozen=True, slots=True)
 class GenerationExecutionResult:
     """Normalized result returned by a generation handler."""
 
     input_tokens: int
     output_tokens: int
-    estimated_cost_eur: float
+    estimated_cost_eur: float | None = None
 
     def __post_init__(self) -> None:
         if type(self.input_tokens) is not int:
@@ -37,6 +38,9 @@ class GenerationExecutionResult:
 
         if self.output_tokens < 0:
             raise ValueError("output_tokens cannot be negative.")
+
+        if self.estimated_cost_eur is None:
+            return
 
         if isinstance(self.estimated_cost_eur, bool) or not isinstance(
             self.estimated_cost_eur, (int, float)

@@ -98,7 +98,7 @@ def _complete_run(
     attempt_count: int,
     input_tokens: int,
     output_tokens: int,
-    estimated_cost_eur: float,
+    estimated_cost_eur: float | None,
 ) -> Any:
     return _execute_transaction(
         complete_generation_run,

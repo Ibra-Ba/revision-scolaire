@@ -420,6 +420,7 @@ def test_claim_next_generation_run_does_not_commit_transaction(
     assert run.worker_id is None
 
 
+
 def test_claim_next_generation_run_skips_locked_run(
     db_session: Session,
 ) -> None:
@@ -428,6 +429,7 @@ def test_claim_next_generation_run_skips_locked_run(
     from api.services.generation.queue import claim_next_generation_run
 
     engine = create_engine(db_session.get_bind().engine.url)
+    run_id = None
 
     try:
         # Création du run dans une transaction indépendante et validée.
@@ -467,15 +469,20 @@ def test_claim_next_generation_run_skips_locked_run(
                 worker_1.rollback()
                 worker_2.rollback()
 
-        # Nettoyage du run créé pour ce test.
-        with Session(engine) as cleanup_session:
-            cleanup_run = cleanup_session.get(GenerationRun, run_id)
-            if cleanup_run is not None:
-                cleanup_session.delete(cleanup_run)
-                cleanup_session.commit()
-
     finally:
-        engine.dispose()
+        try:
+            # Nettoyage garanti, même en cas d'échec du test.
+            if run_id is not None:
+                with Session(engine) as cleanup_session:
+                    cleanup_run = cleanup_session.get(
+                        GenerationRun,
+                        run_id,
+                    )
+                    if cleanup_run is not None:
+                        cleanup_session.delete(cleanup_run)
+                        cleanup_session.commit()
+        finally:
+            engine.dispose()
 
 
 def test_recover_expired_run_requeues_when_attempts_remain(
@@ -867,6 +874,7 @@ def test_complete_generation_run_rejects_invalid_cost(
             output_tokens=50,
             estimated_cost_eur=cost,
         )
+
 
 def test_heartbeat_generation_run_renews_lease(
     db_session: Session,
@@ -1468,3 +1476,34 @@ def test_create_generation_run_rejects_sources_from_different_children(
             operation_type="revision_sheet",
             request_payload={"scope": "subsections"},
         )
+
+
+def test_complete_generation_run_accepts_unknown_cost(
+    db_session: Session,
+) -> None:
+    from api.services.generation.queue import complete_generation_run
+
+    run = GenerationRun(
+        operation_type="revision_sheet",
+        status="running",
+        attempt_count=1,
+        max_attempts=3,
+        worker_id="test-worker",
+        started_at=datetime.now(UTC),
+        lease_expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    completed = complete_generation_run(
+        db_session,
+        run_id=run.id,
+        worker_id="test-worker",
+        attempt_count=1,
+        input_tokens=100,
+        output_tokens=200,
+        estimated_cost_eur=None,
+    )
+
+    assert completed.status == "succeeded"
+    assert completed.estimated_cost_eur is None

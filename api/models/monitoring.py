@@ -93,6 +93,11 @@ class GenerationRun(Base):
         cascade="all, delete-orphan",
         order_by="GenerationRunSubsectionVersion.position",
     )
+    output: Mapped["GenerationRunOutput | None"] = relationship(
+        back_populates="generation_run",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
 
 
 class QualityCheck(Base):
@@ -187,4 +192,62 @@ class GenerationRunSubsectionVersion(Base):
     generation_run: Mapped["GenerationRun"] = relationship(back_populates="source_versions")
     subsection_version: Mapped["SubsectionVersion"] = relationship(
         back_populates="generation_usages"
+    )
+
+
+class GenerationRunOutput(Base):
+    __tablename__ = "generation_run_outputs"
+    __table_args__ = (
+        CheckConstraint(
+            "input_tokens IS NULL OR input_tokens >= 0",
+            name="ck_generation_output_input_tokens_nonnegative",
+        ),
+        CheckConstraint(
+            "output_tokens IS NULL OR output_tokens >= 0",
+            name="ck_generation_output_output_tokens_nonnegative",
+        ),
+        CheckConstraint(
+            "estimated_cost_eur IS NULL OR estimated_cost_eur >= 0",
+            name="ck_generation_output_cost_nonnegative",
+        ),
+        UniqueConstraint(
+            "resource_version_id",
+            name="uq_generation_output_resource_version",
+        ),
+        Index(
+            "ix_generation_run_outputs_resource",
+            "resource_id",
+        ),
+    )
+
+    generation_run_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("generation_runs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    resource_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("resources.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    resource_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("resource_versions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    estimated_cost_eur: Mapped[float | None] = mapped_column(Float)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    generation_run: Mapped["GenerationRun"] = relationship(
+        back_populates="output",
     )

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from api.services.generation.queue import GenerationRunOwnershipError
 from worker.config import WorkerSettings
 from worker.runner import run_worker
 
@@ -387,6 +388,109 @@ def test_runner_does_not_finalize_run_if_handler_is_cancelled() -> None:
                 sleep=fake_sleep,
             )
 
+        assert completed_runs == []
+        assert failed_runs == []
+
+    asyncio.run(scenario())
+
+
+def test_runner_routes_non_retryable_error_to_failure_handler() -> None:
+    async def scenario() -> None:
+        settings = make_settings()
+        stop_event = asyncio.Event()
+        run = make_run()
+
+        failure_calls = []
+
+        class FakeProcessingError(Exception):
+            error_code = "GEMINI_API_ERROR"
+            retryable = False
+
+        def claim_run(worker_id: str, lease_duration_seconds: int):
+            return run
+
+        def fail_run(**kwargs):
+            failure_calls.append(kwargs)
+            stop_event.set()
+
+        async def handle_run(generation_run):
+            raise FakeProcessingError("Invalid API request")
+
+        await run_worker(
+            settings=settings,
+            stop_event=stop_event,
+            claim_run=claim_run,
+            recover_runs=lambda: 0,
+            heartbeat_run=lambda **kwargs: None,
+            complete_run=lambda **kwargs: None,
+            fail_run=fail_run,
+            handle_run=handle_run,
+            sleep=lambda seconds: asyncio.sleep(0),
+        )
+
+        assert len(failure_calls) == 1
+
+        failure = failure_calls[0]
+
+        assert failure["run_id"] == run.id
+        assert failure["error_code"] == "GEMINI_API_ERROR"
+        assert failure["retryable"] is False
+
+    asyncio.run(scenario())
+
+
+
+
+def test_runner_does_not_finalize_run_after_ownership_loss() -> None:
+    async def scenario() -> None:
+        settings = WorkerSettings.from_env(
+            {
+                "WORKER_POLL_INTERVAL_SECONDS": "5",
+                "WORKER_LEASE_DURATION_SECONDS": "30",
+                "WORKER_HEARTBEAT_INTERVAL_SECONDS": "1",
+                "WORKER_RECOVERY_INTERVAL_SECONDS": "30",
+            }
+        )
+
+        stop_event = asyncio.Event()
+        run = make_run()
+
+        claim_count = 0
+        completed_runs = []
+        failed_runs = []
+
+        def claim_run(worker_id: str, lease_duration_seconds: int):
+            nonlocal claim_count
+            claim_count += 1
+
+            if claim_count == 1:
+                return run
+
+            stop_event.set()
+            return None
+
+        def heartbeat_run(**kwargs):
+            raise GenerationRunOwnershipError(
+                "Generation run ownership lost."
+            )
+
+        async def handle_run(generation_run):
+            await asyncio.sleep(0.05)
+            return FakeGenerationResult()
+
+        await run_worker(
+            settings=settings,
+            stop_event=stop_event,
+            claim_run=claim_run,
+            recover_runs=lambda: 0,
+            heartbeat_run=heartbeat_run,
+            complete_run=lambda **kwargs: completed_runs.append(kwargs),
+            fail_run=lambda **kwargs: failed_runs.append(kwargs),
+            handle_run=handle_run,
+            sleep=lambda seconds: asyncio.sleep(0),
+        )
+
+        assert claim_count == 2
         assert completed_runs == []
         assert failed_runs == []
 

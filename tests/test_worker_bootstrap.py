@@ -80,3 +80,52 @@ def test_build_worker_returns_worker_and_shutdown() -> None:
     assert callable(shutdown)
     assert asyncio.iscoroutinefunction(worker)
     assert asyncio.iscoroutinefunction(shutdown)
+
+
+def test_worker_passes_injected_handler_to_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_run_worker = Mock()
+
+    async def async_fake_run_worker(**kwargs: object) -> None:
+        fake_run_worker(**kwargs)
+
+    monkeypatch.setattr(
+        "worker.bootstrap.run_worker",
+        async_fake_run_worker,
+    )
+
+    async def fake_handler(run: object) -> object:
+        return object()
+
+    worker, _ = build_worker(fake_handler)
+
+    stop_event = asyncio.Event()
+    asyncio.run(worker(stop_event))
+
+    fake_run_worker.assert_called_once()
+
+    call_kwargs = fake_run_worker.call_args.kwargs
+
+    assert call_kwargs["handle_run"] is fake_handler
+    assert call_kwargs["stop_event"] is stop_event
+
+
+def test_worker_shutdown_disposes_database_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_engine = Mock()
+
+    monkeypatch.setattr(
+        "worker.bootstrap.engine",
+        fake_engine,
+    )
+
+    async def fake_handler(run: object) -> object:
+        return object()
+
+    _, shutdown = build_worker(fake_handler)
+
+    asyncio.run(shutdown())
+
+    fake_engine.dispose.assert_called_once()

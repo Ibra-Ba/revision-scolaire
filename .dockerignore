@@ -1,0 +1,42 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Git
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environnements virtuels
+.venv/
+venv/
+env/
+
+# Éditeurs
+.vscode/
+.idea/
+
+# Données locales
+backups/
+data/
+uploads/
+tmp/
+temp/
+*.sqlite3
+*.log
+
+# Tests
+tests/
+
+# Jupyter
+.ipynb_checkpoints/

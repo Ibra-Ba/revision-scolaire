@@ -42,6 +42,7 @@ Thumbs.db
 
 # Fichiers de configuration
 *.ini
+!alembic.ini
 .env
 
 # Other

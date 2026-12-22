@@ -3,28 +3,42 @@
 
 import asyncio
 
+from api.services.generation.gemini_client import GeminiClient
+from worker.handlers.generation import build_generation_handler
 from worker.lifecycle import run_worker_lifecycle
+
+
+async def run() -> None:
+    """Initialize dependencies and run the generation worker."""
+
+    client = GeminiClient()
+
+    try:
+        from worker.bootstrap import build_worker
+
+        handler = build_generation_handler(client)
+        worker, worker_shutdown = build_worker(handle_run=handler)
+
+    except BaseException:
+        await client.aclose()
+        raise
+
+    async def shutdown() -> None:
+        """Close Gemini and database resources."""
+        try:
+            await client.aclose()
+        finally:
+            await worker_shutdown()
+
+    await run_worker_lifecycle(
+        worker,
+        shutdown=shutdown,
+    )
 
 
 def main() -> None:
     """Start the worker process."""
-
-    try:
-        from worker.bootstrap import build_worker
-    except ImportError as exc:
-        raise RuntimeError(
-            "Worker bootstrap is not available yet. "
-            "Implement worker/bootstrap.py before starting the process."
-        ) from exc
-
-    worker, shutdown = build_worker()
-
-    asyncio.run(
-        run_worker_lifecycle(
-            worker,
-            shutdown=shutdown,
-        )
-    )
+    asyncio.run(run())
 
 
 if __name__ == "__main__":

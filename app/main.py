@@ -1,12 +1,25 @@
 
 import streamlit as st
 
+from app.services.api_client import APIClient
+
 st.set_page_config(
     page_title="Révi’Pote — Ton compagnon de révision",
     page_icon="🤖",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+api_client = APIClient()
+
+try:
+    if not api_client.health_check():
+        st.warning(
+            "Le serveur de révision est temporairement indisponible. "
+            "Tu peux continuer à consulter l'accueil."
+        )
+finally:
+    api_client.close()
 
 # Identité visuelle
 NAVY = "#12345A"

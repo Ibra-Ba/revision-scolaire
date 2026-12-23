@@ -96,6 +96,9 @@ services:
       - --server.port=8501
     ports:
       - "127.0.0.1:8501:8501"
+    environment:
+      API_BASE_URL: http://api:8000
+      PYTHONPATH: /app
     depends_on:
       - api
     networks:
